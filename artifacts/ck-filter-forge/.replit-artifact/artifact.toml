@@ -1,0 +1,31 @@
+kind = "web"
+previewPath = "/"
+title = "CK Filter Forge"
+version = "1.0.0"
+id = "artifacts/ck-filter-forge"
+router = "path"
+
+[[integratedSkills]]
+name = "react-vite"
+version = "1.0.0"
+
+[[services]]
+name = "web"
+paths = [ "/" ]
+localPort = 24550
+
+[services.development]
+run = "pnpm --filter @workspace/ck-filter-forge run dev"
+
+[services.production]
+build = [ "pnpm", "--filter", "@workspace/ck-filter-forge", "run", "build" ]
+publicDir = "artifacts/ck-filter-forge/dist/public"
+serve = "static"
+
+[[services.production.rewrites]]
+from = "/*"
+to = "/index.html"
+
+[services.env]
+PORT = "24550"
+BASE_PATH = "/"

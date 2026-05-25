@@ -1,0 +1,164 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+  --color-background: hsl(var(--background));
+  --color-foreground: hsl(var(--foreground));
+  --color-border: hsl(var(--border));
+  --color-input: hsl(var(--input));
+  --color-ring: hsl(var(--ring));
+
+  --color-card: hsl(var(--card));
+  --color-card-foreground: hsl(var(--card-foreground));
+
+  --color-primary: hsl(var(--primary));
+  --color-primary-foreground: hsl(var(--primary-foreground));
+
+  --color-secondary: hsl(var(--secondary));
+  --color-secondary-foreground: hsl(var(--secondary-foreground));
+
+  --color-muted: hsl(var(--muted));
+  --color-muted-foreground: hsl(var(--muted-foreground));
+
+  --color-accent: hsl(var(--accent));
+  --color-accent-foreground: hsl(var(--accent-foreground));
+
+  --color-destructive: hsl(var(--destructive));
+  --color-destructive-foreground: hsl(var(--destructive-foreground));
+
+  --font-sans: var(--app-font-sans);
+  --font-mono: var(--app-font-mono);
+
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+}
+
+:root {
+  --background: 220 18% 9%;
+  --foreground: 210 20% 88%;
+
+  --border: 220 14% 18%;
+  --input: 220 14% 18%;
+  --ring: 180 60% 45%;
+
+  --card: 220 18% 12%;
+  --card-foreground: 210 20% 88%;
+
+  --primary: 180 60% 45%;
+  --primary-foreground: 220 18% 9%;
+
+  --secondary: 220 14% 18%;
+  --secondary-foreground: 210 20% 80%;
+
+  --muted: 220 14% 15%;
+  --muted-foreground: 210 15% 55%;
+
+  --accent: 165 55% 38%;
+  --accent-foreground: 210 20% 88%;
+
+  --destructive: 0 62% 45%;
+  --destructive-foreground: 210 20% 88%;
+
+  --app-font-sans: 'Inter', 'SF Pro Display', -apple-system, BlinkMacSystemFont, sans-serif;
+  --app-font-mono: 'JetBrains Mono', 'Fira Code', 'Menlo', monospace;
+  --radius: 0.5rem;
+}
+
+@layer base {
+  * {
+    @apply border-border box-border;
+  }
+  body {
+    @apply bg-background text-foreground font-sans antialiased;
+    -webkit-tap-highlight-color: transparent;
+  }
+  textarea, input {
+    @apply font-sans;
+  }
+}
+
+@layer utilities {
+  .forge-label {
+    @apply text-xs font-semibold tracking-widest uppercase text-muted-foreground;
+    letter-spacing: 0.12em;
+  }
+
+  .forge-section {
+    @apply rounded-lg border border-border bg-card p-4;
+  }
+
+  .copy-btn {
+    @apply inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium
+           text-muted-foreground border border-border bg-muted/40
+           transition-all duration-150 active:scale-95 select-none cursor-pointer;
+    -webkit-user-select: none;
+    touch-action: manipulation;
+  }
+
+  .copy-btn:hover {
+    @apply text-foreground border-ring/40 bg-muted;
+  }
+
+  .copy-btn.copied {
+    @apply text-accent border-accent/40 bg-accent/10;
+  }
+
+  .mode-btn {
+    @apply px-3 py-2 rounded-md text-sm font-medium border border-border
+           text-muted-foreground bg-card transition-all duration-150 cursor-pointer;
+    -webkit-user-select: none;
+    touch-action: manipulation;
+  }
+
+  .mode-btn:hover {
+    @apply text-foreground border-ring/40;
+  }
+
+  .mode-btn.active {
+    @apply text-primary border-primary/60 bg-primary/10;
+  }
+
+  .run-btn {
+    @apply w-full rounded-lg py-3.5 text-sm font-semibold tracking-wide
+           bg-primary text-primary-foreground border border-primary
+           transition-all duration-150 active:scale-[0.98] cursor-pointer;
+    -webkit-user-select: none;
+    touch-action: manipulation;
+  }
+
+  .run-btn:hover {
+    @apply brightness-110;
+  }
+
+  .run-btn:disabled {
+    @apply opacity-40 cursor-not-allowed;
+  }
+
+  .reset-btn {
+    @apply w-full rounded-lg py-3 text-sm font-medium
+           text-muted-foreground border border-border bg-transparent
+           transition-all duration-150 active:scale-[0.98] cursor-pointer;
+    -webkit-user-select: none;
+    touch-action: manipulation;
+  }
+
+  .reset-btn:hover {
+    @apply text-destructive border-destructive/40;
+  }
+
+  .output-text {
+    @apply text-sm leading-relaxed whitespace-pre-wrap font-mono text-foreground/90 min-h-[2.5rem];
+  }
+
+  .output-empty {
+    @apply text-muted-foreground/50 italic;
+    font-family: var(--app-font-sans);
+  }
+
+  .section-indicator {
+    @apply w-2 h-2 rounded-full flex-shrink-0;
+  }
+}
