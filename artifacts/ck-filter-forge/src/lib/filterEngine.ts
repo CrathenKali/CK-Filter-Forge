@@ -40,11 +40,11 @@ export const FILTER_MODES: FilterModeConfig[] = [
     color: "#4ade80",
     sectionLabels: {
       availableFacts: "available_now",
-      missingEvidence: "missing_not_confirmed (blockers)",
+      missingEvidence: "missing_not_confirmed",
       decision: "required_output + acceptance_checks",
       fit: "target_agent / project / goal",
       action: "constraints + stop_conditions",
-      nextHandoff: "notes + route_to",
+      nextHandoff: "notes",
     },
   },
   {
@@ -124,7 +124,7 @@ export const FILTER_MODES: FilterModeConfig[] = [
   },
 ];
 
-// ─── Text parsing helpers ────────────────────────────────────────────────────
+// ─── Shared text parsing helpers ─────────────────────────────────────────────
 
 function splitSentences(text: string): string[] {
   return text
@@ -141,15 +141,11 @@ function looksLikeQuestion(s: string): boolean {
 }
 
 function looksLikeMissing(s: string): boolean {
-  return /\b(not sure|unclear|unknown|tbd|pending|need|missing|confirm|unconfirmed|no idea|haven't|don't know|unsure|maybe|perhaps|possibly|to be|need to check|need to find|not yet|still need|open|waiting|depends|undecided)\b/i.test(
-    s
-  );
+  return /\b(not sure|unclear|unknown|tbd|pending|missing|confirm|unconfirmed|no idea|haven't|don't know|unsure|maybe|perhaps|possibly|need to check|need to find|not yet|still need|open|waiting|depends|undecided)\b/i.test(s);
 }
 
 function looksLikeAction(s: string): boolean {
-  return /^(build|create|make|write|add|update|fix|check|review|design|implement|set up|configure|deploy|test|run|send|schedule|define|draft|move|push|start|finish|complete|ship|launch|connect|integrate|verify|validate|convert|export|cut|trace|clean|prep|scale|generate)\b/i.test(
-    s
-  );
+  return /^(build|create|make|write|add|update|fix|check|review|design|implement|set up|configure|deploy|test|run|send|schedule|define|draft|move|push|start|finish|complete|ship|launch|connect|integrate|verify|validate|convert|export|cut|trace|clean|prep|scale|generate)\b/i.test(s);
 }
 
 function extractFacts(sentences: string[]): string[] {
@@ -166,115 +162,290 @@ function extractActions(sentences: string[]): string[] {
   return sentences.filter((s) => looksLikeAction(s));
 }
 
-function inferProject(raw: string): string {
-  const m =
-    raw.match(/\b(ck cut|fw_lab|fw lab|dspapp|codex|workshop|replit|cameo|airbrush|stencil|tank|project\s+\w+)\b/i);
-  return m ? m[0].toUpperCase() : "UNNAMED PROJECT";
+// ─── CODEX section-aware parser ───────────────────────────────────────────────
+
+// Known section header patterns
+const SECTION_HEADERS: Record<string, RegExp> = {
+  available: /^available[\s_-]*(now)?[\s:：]/i,
+  missing:   /^missing[\s/_-]*(not[\s-]*confirmed)?[\s:：]/i,
+  constraints: /^constraints?[\s:：]/i,
+  goal:      /^goal[\s:：]/i,
+  required:  /^required[\s_-]*(output)?[\s:：]/i,
+  notes:     /^notes?[\s:：]/i,
+};
+
+function isSectionHeader(line: string): boolean {
+  return Object.values(SECTION_HEADERS).some((re) => re.test(line.trim()));
 }
 
-function inferGoal(sentences: string[], actions: string[]): string {
-  if (actions[0]) {
-    return actions[0].charAt(0).toUpperCase() + actions[0].slice(1);
+function cleanItem(raw: string): string {
+  return raw
+    .replace(/^[\s•\-–—*◦▸▹►→]+/, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function isGarbageItem(s: string): boolean {
+  if (s.length < 3) return true;
+  // Section-header-like strings that got included as items
+  if (isSectionHeader(s)) return true;
+  // Purely meta phrases
+  if (/^(missing evidence remains|evidence remains separated|blockers? noted|no blockers?|all inputs confirmed)$/i.test(s)) return true;
+  return false;
+}
+
+interface CodexSections {
+  available: string[];
+  missing: string[];
+  constraints: string[];
+  goal: string;
+  requiredOutput: string;
+  notes: string;
+  allLines: string[];
+}
+
+function parseCodexSections(raw: string): CodexSections {
+  const lines = raw.split(/\n/).map((l) => l.trim()).filter(Boolean);
+  const result: CodexSections = {
+    available: [],
+    missing: [],
+    constraints: [],
+    goal: "",
+    requiredOutput: "",
+    notes: "",
+    allLines: lines,
+  };
+
+  let currentSection: keyof typeof SECTION_HEADERS | null = null;
+
+  for (const line of lines) {
+    // Detect section change
+    let matched: keyof typeof SECTION_HEADERS | null = null;
+    for (const [key, re] of Object.entries(SECTION_HEADERS)) {
+      if (re.test(line)) {
+        matched = key as keyof typeof SECTION_HEADERS;
+        break;
+      }
+    }
+
+    if (matched) {
+      currentSection = matched;
+      // Inline content after the colon on the same line
+      const afterColon = line.replace(SECTION_HEADERS[matched], "").trim();
+      if (afterColon && !isGarbageItem(afterColon)) {
+        pushToSection(result, matched, afterColon);
+      }
+      continue;
+    }
+
+    if (currentSection) {
+      const item = cleanItem(line);
+      // Inline comma-separated lists
+      if (item.includes(",") && !item.includes(".") && item.split(",").length > 1 && item.length < 200) {
+        for (const part of item.split(",")) {
+          const p = cleanItem(part);
+          if (p && !isGarbageItem(p)) pushToSection(result, currentSection, p);
+        }
+      } else {
+        if (item && !isGarbageItem(item)) pushToSection(result, currentSection, item);
+      }
+    }
   }
-  const factSentence = sentences.find((s) => !looksLikeMissing(s) && s.length > 10);
-  return factSentence ? factSentence.slice(0, 80) : "Goal not explicitly stated — inferred from input";
+
+  return result;
 }
 
-function toJsonArray(items: string[], fallback: string): string {
-  if (!items.length) return `  [] // ${fallback}`;
-  return items
-    .slice(0, 6)
-    .map((item) => {
-      const clean = item.replace(/^[•\-–—*]\s*/, "").replace(/"/g, "'");
-      return `  "${clean.slice(0, 100)}"`;
-    })
-    .join(",\n");
+function pushToSection(result: CodexSections, section: string, item: string) {
+  switch (section) {
+    case "available":   result.available.push(item); break;
+    case "missing":     result.missing.push(item); break;
+    case "constraints": result.constraints.push(item); break;
+    case "goal":        if (!result.goal) result.goal = item; break;
+    case "required":    if (!result.requiredOutput) result.requiredOutput = item; break;
+    case "notes":       result.notes += (result.notes ? " " : "") + item; break;
+  }
 }
 
-// ─── CODEX Task JSON ─────────────────────────────────────────────────────────
+// ─── CODEX project inference ──────────────────────────────────────────────────
 
-function applyCodexTaskJSON(sentences: string[], raw: string): FilterOutput {
-  const facts = extractFacts(sentences);
-  const missing = extractMissing(sentences);
-  const actions = extractActions(sentences);
+// Ordered by specificity — more specific projects before generic keywords
+const PROJECT_PATTERNS: [RegExp, string][] = [
+  [/\bFYT[\s_-]?UIS\d+/i,          (m: string) => m.toUpperCase()] as unknown as [RegExp, string],
+  [/\bDSPAPP\b/i,                  "DSPAPP"],
+  [/\bFW_?LAB\b/i,                  "FW_LAB"],
+  [/\bCK[\s_-]?CUT\b/i,            "CK CUT"],
+  [/\bCAMEO\b/i,                    "CAMEO"],
+  [/\bAIRBRUSH\b/i,                 "AIRBRUSH"],
+  [/\bREPLIT\b/i,                   "REPLIT"],
+  [/\bWORKSHOP\b/i,                 "WORKSHOP"],
+  [/\bproject[\s:]+([A-Z0-9_-]+)/i, null],
+  [/\bfor[\s]+([A-Z][A-Z0-9_]{2,})/i, null],
+];
+
+function inferProject(raw: string): string {
+  for (const [re, val] of PROJECT_PATTERNS) {
+    const m = raw.match(re);
+    if (m) {
+      if (typeof val === "string") return val;
+      // Captured group fallback
+      if (m[1]) return m[1].toUpperCase();
+      return m[0].toUpperCase();
+    }
+  }
+  return "UNNAMED PROJECT";
+}
+
+function inferGoal(sections: CodexSections, allSentences: string[]): string {
+  if (sections.goal) return sections.goal;
+  if (sections.requiredOutput) return sections.requiredOutput;
+  const actions = extractActions(allSentences);
+  if (actions[0]) return actions[0].charAt(0).toUpperCase() + actions[0].slice(1);
+  const fact = allSentences.find((s) => !looksLikeMissing(s) && s.length > 10);
+  return fact ? fact.slice(0, 100) : "Goal not stated — inferred from input";
+}
+
+// ─── CODEX: build the structured task object ──────────────────────────────────
+
+interface CodexTaskObject {
+  target_agent: "Codex";
+  project: string;
+  goal: string;
+  available_now: string[];
+  missing_not_confirmed: string[];
+  constraints: string[];
+  required_output: string;
+  acceptance_checks: string[];
+  stop_conditions: string[];
+  notes: string;
+}
+
+function buildCodexTask(raw: string): CodexTaskObject {
+  const sentences = splitSentences(raw);
+  const sections = parseCodexSections(raw);
+
+  // available_now: prefer labeled section, augment with fact sentences
+  let available = sections.available.slice();
+  if (available.length === 0) {
+    available = extractFacts(sentences)
+      .filter((s) => !isGarbageItem(s))
+      .slice(0, 8);
+  }
+
+  // missing_not_confirmed: prefer labeled section, augment with missing sentences
+  let missing = sections.missing.slice();
+  if (missing.length === 0) {
+    missing = extractMissing(sentences)
+      .filter((s) => !isGarbageItem(s))
+      .slice(0, 8);
+  }
+
+  // constraints: prefer labeled section, augment with constraint-like sentences
+  let constraints = sections.constraints.slice();
+  if (constraints.length === 0) {
+    constraints = sentences
+      .filter(
+        (s) =>
+          /\b(must|should not|cannot|no ADB|only|never|magisk.only|magisk-only|limit|constraint|rule)\b/i.test(s) &&
+          !looksLikeAction(s) &&
+          !isGarbageItem(s)
+      )
+      .slice(0, 6);
+  }
+
   const project = inferProject(raw);
-  const goal = inferGoal(sentences, actions);
+  const goal = inferGoal(sections, sentences);
+  const requiredOutput = sections.requiredOutput || goal;
 
-  const constraints = sentences.filter(
-    (s) =>
-      /\b(must|should not|cannot|no |only|always|never|limit|constraint|rule|require|physical|size|scale|format|layer|type)\b/i.test(
-        s
-      ) && !looksLikeAction(s)
-  );
+  // acceptance_checks: based on what the task should produce, not missing items
+  const acceptanceChecks: string[] = [];
+  if (available.length > 0) {
+    acceptanceChecks.push("All available_now inputs are referenced or consumed in the output");
+  }
+  if (missing.length > 0) {
+    acceptanceChecks.push("missing_not_confirmed items are listed as required evidence, not blockers");
+  }
+  acceptanceChecks.push("Output is usable by target_agent without further clarification");
+  acceptanceChecks.push(`Deliverable matches: ${requiredOutput.slice(0, 80)}`);
 
-  const acceptanceChecks =
-    actions.length > 0
-      ? actions.slice(0, 3).map((a) => `Output matches: ${a.slice(0, 60)}`)
-      : ["Output is usable by downstream agent without further clarification"];
+  // stop_conditions: failure conditions only — not a copy of missing items
+  const stopConditions: string[] = [
+    "STOP if available_now inputs are insufficient to define the required_output",
+    "STOP if task scope expands beyond what is defined in goal without explicit amendment",
+  ];
+  if (constraints.some((c) => /magisk/i.test(c))) {
+    stopConditions.push("STOP if any step requires direct ADB access or root outside Magisk module");
+  }
 
-  const stopConditions = missing.length > 0
-    ? missing
-        .slice(0, 3)
-        .map((m) => `STOP if: ${m.replace(/^[•\-?]\s*/, "").slice(0, 70)}`)
-    : ["STOP if: required_output format is not achievable with available_now inputs"];
+  const notes =
+    `Processed by CK Filter Forge [CODEX]. ` +
+    `${available.length} input(s) confirmed. ` +
+    `${missing.length} item(s) in missing_not_confirmed — document as required evidence, not blockers. ` +
+    (sections.notes ? sections.notes : "");
 
   return {
-    availableFacts: toJsonArray(
-      facts,
-      "No confirmed inputs detected — add factual statements to input"
-    ),
-
-    missingEvidence:
-      missing.length > 0
-        ? `// These are OPEN QUESTIONS — included as blockers, not HOLD conditions\n` +
-          toJsonArray(missing, "No open questions detected")
-        : `  // No blockers identified — proceed without constraints`,
-
-    decision: [
-      `"required_output": "${goal.slice(0, 80)}",`,
-      `"acceptance_checks": [`,
-      acceptanceChecks.map((c) => `  "${c}"`).join(",\n"),
-      `]`,
-    ].join("\n"),
-
-    fit: [
-      `"target_agent": "Codex",`,
-      `"project": "${project}",`,
-      `"goal": "${goal.slice(0, 100)}",`,
-      `"status": "${missing.length > facts.length ? "conditional — resolve blockers" : "ready"}",`,
-      `"priority": "${actions.length > 3 ? "high" : missing.length > 3 ? "low" : "medium"}"`,
-    ].join("\n"),
-
-    action: [
-      `"constraints": [`,
-      toJsonArray(
-        constraints,
-        "No explicit constraints found — operate with best judgment"
-      ),
-      `],`,
-      `"stop_conditions": [`,
-      stopConditions.map((c) => `  "${c}"`).join(",\n"),
-      `]`,
-    ].join("\n"),
-
-    nextHandoff: [
-      `"notes": "Input processed by CK Filter Forge — ${missing.length} blocker(s) noted, ${facts.length} input(s) confirmed.",`,
-      `"route_to": "Codex task queue",`,
-      `"format": "JSON task definition",`,
-      `"ready": ${missing.length === 0 ? "true" : `false // resolve ${missing.length} blocker(s) first`}`,
-    ].join("\n"),
+    target_agent: "Codex",
+    project,
+    goal,
+    available_now: available,
+    missing_not_confirmed: missing,
+    constraints,
+    required_output: requiredOutput,
+    acceptance_checks: acceptanceChecks,
+    stop_conditions: stopConditions,
+    notes: notes.trim(),
   };
 }
 
-// ─── FW_LAB Request ──────────────────────────────────────────────────────────
+// ─── CODEX: FilterOutput display fields ───────────────────────────────────────
+
+function formatJsonArray(items: string[], indent = "  "): string {
+  if (!items.length) return `${indent}(none)`;
+  return items.map((i) => `${indent}• ${i}`).join("\n");
+}
+
+function applyCodexTaskJSON(raw: string): FilterOutput {
+  const task = buildCodexTask(raw);
+
+  return {
+    availableFacts: formatJsonArray(task.available_now),
+
+    missingEvidence:
+      task.missing_not_confirmed.length > 0
+        ? formatJsonArray(task.missing_not_confirmed)
+        : "  (none identified)",
+
+    decision:
+      `required_output:\n  ${task.required_output}\n\n` +
+      `acceptance_checks:\n` +
+      task.acceptance_checks.map((c) => `  • ${c}`).join("\n"),
+
+    fit:
+      `target_agent:  Codex\n` +
+      `project:       ${task.project}\n` +
+      `goal:          ${task.goal}`,
+
+    action:
+      (task.constraints.length > 0
+        ? `constraints:\n${task.constraints.map((c) => `  • ${c}`).join("\n")}`
+        : `constraints:\n  (none specified)`) +
+      `\n\nstop_conditions:\n` +
+      task.stop_conditions.map((s) => `  • ${s}`).join("\n"),
+
+    nextHandoff:
+      `notes:\n  ${task.notes}\n\n` +
+      `route_to:  Codex task queue\n` +
+      `ready:     true`,
+  };
+}
+
+// ─── FW_LAB Request ───────────────────────────────────────────────────────────
 
 function applyFWLabRequest(sentences: string[], raw: string): FilterOutput {
   const facts = extractFacts(sentences);
   const missing = extractMissing(sentences);
   const actions = extractActions(sentences);
   const project = inferProject(raw);
-  const goal = inferGoal(sentences, actions);
-
+  const goal = sentences.find((s) => looksLikeAction(s)) || sentences[0] || "Goal not stated";
   const sessionType = actions.length > 3 ? "Multi-task lab sprint" : actions.length > 0 ? "Focused lab task" : "Exploratory session";
 
   return {
@@ -283,8 +454,8 @@ function applyFWLabRequest(sentences: string[], raw: string): FilterOutput {
       : "[IN]  No confirmed session inputs — add context about what you are bringing to the lab.",
 
     missingEvidence: missing.length
-      ? `// Pre-work items — schedule session regardless, assign owner per item\n` +
-        missing.map((m) => `[PRE] ${m.replace(/^[•\-?]\s*/, "")}`).join("\n")
+      ? `Pre-work items — schedule session regardless, assign owner per item:\n` +
+        missing.map((m) => `[PRE] ${cleanItem(m)}`).join("\n")
       : "[PRE] None — all inputs confirmed, session can proceed immediately.",
 
     decision: [
@@ -306,8 +477,7 @@ function applyFWLabRequest(sentences: string[], raw: string): FilterOutput {
     ].join("\n"),
 
     action: actions.length
-      ? `LAB TASKS:\n` +
-        actions.slice(0, 5).map((a, i) => `  ${i + 1}. ${a}`).join("\n")
+      ? `LAB TASKS:\n` + actions.slice(0, 5).map((a, i) => `  ${i + 1}. ${a}`).join("\n")
       : `LAB TASKS:\n  No explicit tasks extracted.\n  Define what the session must produce before scheduling.`,
 
     nextHandoff: [
@@ -319,18 +489,14 @@ function applyFWLabRequest(sentences: string[], raw: string): FilterOutput {
   };
 }
 
-// ─── CK CUT Handoff ──────────────────────────────────────────────────────────
+// ─── CK CUT Handoff ───────────────────────────────────────────────────────────
 
 function applyCKCutHandoff(sentences: string[], raw: string): FilterOutput {
   const facts = extractFacts(sentences);
   const missing = extractMissing(sentences);
   const actions = extractActions(sentences);
   const project = inferProject(raw);
-  const today = new Date().toLocaleDateString("en-GB", {
-    day: "2-digit",
-    month: "short",
-    year: "numeric",
-  });
+  const today = new Date().toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" });
 
   return {
     availableFacts: facts.length
@@ -338,8 +504,7 @@ function applyCKCutHandoff(sentences: string[], raw: string): FilterOutput {
       : "✓  No confirmed inputs. Add factual statements to populate this section.",
 
     missingEvidence: missing.length
-      ? `// NOT blockers — document and proceed\n` +
-        missing.map((m) => `✗  ${m.replace(/^[•\-?]\s*/, "")}`).join("\n")
+      ? `NOT blockers — document and proceed:\n` + missing.map((m) => `✗  ${cleanItem(m)}`).join("\n")
       : "✓  No open items — handoff is clean.",
 
     decision: [
@@ -363,8 +528,7 @@ function applyCKCutHandoff(sentences: string[], raw: string): FilterOutput {
     ].join("\n"),
 
     action: actions.length
-      ? `CUT ACTIONS:\n` +
-        actions.slice(0, 5).map((a, i) => `  [${i + 1}] ${a}`).join("\n")
+      ? `CUT ACTIONS:\n` + actions.slice(0, 5).map((a, i) => `  [${i + 1}] ${a}`).join("\n")
       : `CUT ACTIONS:\n  No explicit cut actions found.\n  Define the deliverable and cut steps before handing off.`,
 
     nextHandoff: [
@@ -377,21 +541,18 @@ function applyCKCutHandoff(sentences: string[], raw: string): FilterOutput {
   };
 }
 
-// ─── Workshop Triage ─────────────────────────────────────────────────────────
+// ─── Workshop Triage ──────────────────────────────────────────────────────────
 
 function applyWorkshopTriage(sentences: string[], raw: string): FilterOutput {
   const facts = extractFacts(sentences);
   const missing = extractMissing(sentences);
   const actions = extractActions(sentences);
-
-  const priority =
-    actions.length > 4 ? "HIGH" : actions.length > 1 ? "MEDIUM" : "LOW";
-  const effort =
-    actions.length > 4
-      ? "Large — full sprint (2+ sessions)"
-      : actions.length > 1
-      ? "Medium — half sprint (1 session)"
-      : "Small — slot in partial session";
+  const priority = actions.length > 4 ? "HIGH" : actions.length > 1 ? "MEDIUM" : "LOW";
+  const effort = actions.length > 4
+    ? "Large — full sprint (2+ sessions)"
+    : actions.length > 1
+    ? "Medium — half sprint (1 session)"
+    : "Small — slot in partial session";
 
   return {
     availableFacts: facts.length
@@ -399,8 +560,8 @@ function applyWorkshopTriage(sentences: string[], raw: string): FilterOutput {
       : "  • No scoped facts found. Add context before triaging.",
 
     missingEvidence: missing.length
-      ? `// Blockers noted — triage proceeds regardless\n` +
-        missing.slice(0, 5).map((m) => `  ? ${m.replace(/^[•\-?]\s*/, "")}`).join("\n")
+      ? `Blockers noted — triage proceeds regardless:\n` +
+        missing.slice(0, 5).map((m) => `  ? ${cleanItem(m)}`).join("\n")
       : "  ✓ No blockers identified.",
 
     decision: [
@@ -420,11 +581,7 @@ function applyWorkshopTriage(sentences: string[], raw: string): FilterOutput {
     ].join("\n"),
 
     action: actions.length
-      ? `WORKSHOP TASKS:\n` +
-        actions
-          .slice(0, 6)
-          .map((a, i) => `  [${priority}/${i + 1}] ${a}`)
-          .join("\n")
+      ? `WORKSHOP TASKS:\n` + actions.slice(0, 6).map((a, i) => `  [${priority}/${i + 1}] ${a}`).join("\n")
       : `WORKSHOP TASKS:\n  No tasks extracted. Add action verbs to input (build, design, test, etc.).`,
 
     nextHandoff: [
@@ -436,25 +593,20 @@ function applyWorkshopTriage(sentences: string[], raw: string): FilterOutput {
   };
 }
 
-// ─── DSPAPP UI Idea ──────────────────────────────────────────────────────────
+// ─── DSPAPP UI Idea ───────────────────────────────────────────────────────────
 
 function applyDSPAPPUIIdea(sentences: string[], raw: string): FilterOutput {
   const facts = extractFacts(sentences);
   const missing = extractMissing(sentences);
   const actions = extractActions(sentences);
-
   const uiActions = actions.filter((a) =>
-    /\b(design|display|show|render|view|screen|page|component|button|form|list|card|layout|ui|interface|panel|modal|tab|input|drag|drop|upload|preview|canvas|toolbar|sidebar|menu)\b/i.test(
-      a
-    )
+    /\b(design|display|show|render|view|screen|page|component|button|form|list|card|layout|ui|interface|panel|modal|tab)\b/i.test(a)
   );
-
-  const direction =
-    facts.length > 3
-      ? "Sufficient to sketch — proceed to wireframe"
-      : facts.length > 0
-      ? "Basic direction exists — explore while filling gaps"
-      : "Idea is vague — explore via lo-fi sketches first";
+  const direction = facts.length > 3
+    ? "Sufficient to sketch — proceed to wireframe"
+    : facts.length > 0
+    ? "Basic direction exists — explore while filling gaps"
+    : "Idea is vague — explore via lo-fi sketches first";
 
   return {
     availableFacts: facts.length
@@ -462,8 +614,7 @@ function applyDSPAPPUIIdea(sentences: string[], raw: string): FilterOutput {
       : "[REQ] No concrete UI requirements found. Add screen/interaction descriptions.",
 
     missingEvidence: missing.length
-      ? `// Design gaps — explore, don't block\n` +
-        missing.slice(0, 5).map((m) => `[GAP] ${m.replace(/^[•\-?]\s*/, "")}`).join("\n")
+      ? `Design gaps — explore, don't block:\n` + missing.slice(0, 5).map((m) => `[GAP] ${cleanItem(m)}`).join("\n")
       : "[GAP] None — requirements are complete.",
 
     decision: [
@@ -475,19 +626,14 @@ function applyDSPAPPUIIdea(sentences: string[], raw: string): FilterOutput {
     ].join("\n"),
 
     fit: [
-      `UI target:   DSPAPP interface`,
-      `Scope:       ${uiActions.length > 0 ? uiActions.slice(0, 3).join(", ") : "Undefined — add screen or interaction descriptions"}`,
+      `UI target:    DSPAPP interface`,
+      `Scope:        ${uiActions.length > 0 ? uiActions.slice(0, 3).join(", ") : "Undefined — add screen or interaction descriptions"}`,
       `Idea clarity: ${facts.length > 2 ? "High — can sketch" : facts.length > 0 ? "Medium — rough sketch first" : "Low — explore before speccing"}`,
     ].join("\n"),
 
-    action:
-      uiActions.length || actions.length
-        ? `DESIGN ACTIONS:\n` +
-          (uiActions.length ? uiActions : actions)
-            .slice(0, 5)
-            .map((a, i) => `  ${i + 1}. ${a}`)
-            .join("\n")
-        : `DESIGN ACTIONS:\n  No UI actions extracted.\n  Add screen names, interaction descriptions, or component targets.`,
+    action: (uiActions.length || actions.length)
+      ? `DESIGN ACTIONS:\n` + (uiActions.length ? uiActions : actions).slice(0, 5).map((a, i) => `  ${i + 1}. ${a}`).join("\n")
+      : `DESIGN ACTIONS:\n  No UI actions extracted.\n  Add screen names, interaction descriptions, or component targets.`,
 
     nextHandoff: [
       `Route to:       DSPAPP UI design queue`,
@@ -498,21 +644,19 @@ function applyDSPAPPUIIdea(sentences: string[], raw: string): FilterOutput {
   };
 }
 
-// ─── Generic Decision Filter ─────────────────────────────────────────────────
+// ─── Generic Decision Filter ──────────────────────────────────────────────────
 
 function applyGenericDecision(sentences: string[], raw: string): FilterOutput {
   const facts = extractFacts(sentences);
   const missing = extractMissing(sentences);
   const actions = extractActions(sentences);
-
-  const verdict =
-    actions.length > 0 && facts.length > 0
-      ? "PROCEED"
-      : actions.length > 0
-      ? "PROCEED WITH CAUTION"
-      : facts.length > 0
-      ? "PROCEED — define actions"
-      : "DEFER — add more context";
+  const verdict = actions.length > 0 && facts.length > 0
+    ? "PROCEED"
+    : actions.length > 0
+    ? "PROCEED WITH CAUTION"
+    : facts.length > 0
+    ? "PROCEED — define actions"
+    : "DEFER — add more context";
 
   return {
     availableFacts: facts.length
@@ -520,14 +664,13 @@ function applyGenericDecision(sentences: string[], raw: string): FilterOutput {
       : "• No confirmed facts found. Add factual statements to your input.",
 
     missingEvidence: missing.length
-      ? `// Non-blocking — noted for awareness, not HOLD\n` +
-        missing.map((m) => `• ${m.replace(/^[•\-?]\s*/, "")}`).join("\n")
+      ? `Non-blocking — noted for awareness:\n` + missing.map((m) => `• ${cleanItem(m)}`).join("\n")
       : "• Nothing flagged as missing or uncertain.",
 
     decision: [
       `DECISION:  ${verdict}`,
       ``,
-      `Missing evidence is non-blocking — it is documented here for awareness.`,
+      `Missing evidence is non-blocking — documented here for awareness.`,
       actions.length > 0
         ? `\n${actions.length} actionable step(s) identified — proceed.`
         : `\nNo explicit actions found — define next steps before proceeding.`,
@@ -553,14 +696,14 @@ function applyGenericDecision(sentences: string[], raw: string): FilterOutput {
   };
 }
 
-// ─── Public API ──────────────────────────────────────────────────────────────
+// ─── Public API ───────────────────────────────────────────────────────────────
 
 export function runFilter(raw: string, mode: FilterMode): FilterOutput {
   const sentences = splitSentences(raw);
 
   switch (mode) {
     case "codex_task_json":
-      return applyCodexTaskJSON(sentences, raw);
+      return applyCodexTaskJSON(raw);
     case "fw_lab_request":
       return applyFWLabRequest(sentences, raw);
     case "ck_cut_handoff":
@@ -575,52 +718,9 @@ export function runFilter(raw: string, mode: FilterMode): FilterOutput {
   }
 }
 
-export function getFullJSON(output: FilterOutput, mode: FilterModeConfig): string {
-  if (mode.id !== "codex_task_json") return "";
-  return [
-    `{`,
-    `  // CK Filter Forge — Codex Task JSON`,
-    `  "target_agent": "Codex",`,
-    ``,
-    `  // HEADER`,
-    output.fit
-      .split("\n")
-      .map((l) => `  ${l}`)
-      .join("\n") + ",",
-    ``,
-    `  // AVAILABLE NOW`,
-    `  "available_now": [`,
-    output.availableFacts
-      .split("\n")
-      .filter((l) => !l.startsWith("//"))
-      .join("\n"),
-    `  ],`,
-    ``,
-    `  // BLOCKERS`,
-    `  "missing_not_confirmed": [`,
-    output.missingEvidence
-      .split("\n")
-      .filter((l) => !l.startsWith("//"))
-      .join("\n"),
-    `  ],`,
-    ``,
-    `  // OUTPUT + CHECKS`,
-    output.decision
-      .split("\n")
-      .map((l) => `  ${l}`)
-      .join("\n") + ",",
-    ``,
-    `  // CONSTRAINTS + STOPS`,
-    output.action
-      .split("\n")
-      .map((l) => `  ${l}`)
-      .join("\n") + ",",
-    ``,
-    `  // HANDOFF`,
-    output.nextHandoff
-      .split("\n")
-      .map((l) => `  ${l}`)
-      .join("\n"),
-    `}`,
-  ].join("\n");
+// Returns strict valid JSON for CODEX mode — no comments, no duplicate keys
+export function getFullJSON(_output: FilterOutput, _mode: FilterModeConfig, raw: string): string {
+  if (_mode.id !== "codex_task_json") return "";
+  const task = buildCodexTask(raw);
+  return JSON.stringify(task, null, 2);
 }
